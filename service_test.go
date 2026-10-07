@@ -143,3 +143,16 @@ func TestRelayHistoryFiltersAndBounds(t *testing.T) {
 		t.Fatalf("unexpected transaction reads: %d", reads)
 	}
 }
+
+func TestSepaText(t *testing.T) {
+	for in, want := range map[string]string{"Björk Guðmundsdóttir": "Bjork Gudmundsdottir", "Müller & Söhne GmbH": "Muller + Sohne GmbH", "Straße  Øst": "Strasse Ost", "Invoice #12": ""} {
+		got, ok := sepaText(in)
+		if want == "" {
+			if ok {
+				t.Errorf("%q: want rejection, got %q", in, got)
+			}
+		} else if !ok || got != want {
+			t.Errorf("%q: got %q %v, want %q", in, got, ok, want)
+		}
+	}
+}

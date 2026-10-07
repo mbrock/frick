@@ -1,11 +1,14 @@
 package main
 
 import (
+	"unicode"
+
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"golang.org/x/text/unicode/norm"
 	"io"
 	"log"
 	"math"
@@ -233,7 +236,7 @@ func relayHandler(factory func(context.Context) (*Client, error), secret string)
 			result, err = client.CreateTransactions(r.Context(), []CreateTx{tx}, false)
 		}
 		if err != nil {
-						log.Printf("%s %s: bank request failed: %v", r.Method, r.URL.Path, err)
+			log.Printf("%s %s: bank request failed: %v", r.Method, r.URL.Path, err)
 			reject(502, "Bank request failed; check pending orders before retrying creation: "+err.Error())
 			return
 		}
@@ -304,9 +307,35 @@ func (p *relayPayment) validate(accounts []Account) error {
 	if !regexp.MustCompile(`^frick-worker-[a-f0-9-]{36}$`).MatchString(p.CustomID) {
 		return fmt.Errorf("Invalid request ID")
 	}
-	p.Creditor.Name = strings.TrimSpace(p.Creditor.Name)
+	var ok bool
+	if p.Creditor.Name, ok = sepaText(p.Creditor.Name); !ok {
+		return fmt.Errorf("Recipient name contains characters the bank does not accept")
+	}
+	if p.Reference, ok = sepaText(p.Reference); !ok {
+		return fmt.Errorf("Reference contains characters the bank does not accept")
+	}
 	if p.Creditor.Name == "" || len([]rune(p.Creditor.Name)) > 140 || len([]rune(p.Reference)) > 140 {
 		return fmt.Errorf("Invalid recipient or reference")
 	}
 	return nil
+}
+
+// sepaText transliterates to the bank's SEPA character set
+// (a-z A-Z 0-9 / ? : ( ) . , ' + - space), as the EPC guidelines suggest:
+// accents are dropped, ligatures expanded, & becomes +.
+func sepaText(s string) (string, bool) {
+	special := map[rune]string{'ß': "ss", 'Æ': "AE", 'æ': "ae", 'Œ': "OE", 'œ': "oe", 'Ø': "O", 'ø': "o", 'Đ': "D", 'đ': "d", 'Ð': "D", 'ð': "d", 'Ł': "L", 'ł': "l", 'Þ': "TH", 'þ': "th", 'ı': "i", '&': "+", '’': "'", '‘': "'", '–': "-", '—': "-", '"': "'", '“': "'", '”': "'", '_': "-", '\t': " "}
+	var b strings.Builder
+	for _, r := range norm.NFD.String(s) {
+		switch {
+		case unicode.Is(unicode.Mn, r):
+		case special[r] != "":
+			b.WriteString(special[r])
+		case r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("/?:().,'+- ", r)):
+			b.WriteRune(r)
+		default:
+			return "", false
+		}
+	}
+	return strings.Join(strings.Fields(b.String()), " "), true
 }
