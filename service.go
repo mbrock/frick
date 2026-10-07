@@ -145,7 +145,7 @@ func relayHandler(factory func(context.Context) (*Client, error), secret string)
 		client, err := factory(r.Context())
 		if err != nil {
 			log.Printf("%s %s: bank authorization failed: %v", r.Method, r.URL.Path, err)
-			reject(502, "Bank authorization unavailable")
+			reject(502, "Bank authorization unavailable: "+err.Error())
 			return
 		}
 		var result any
@@ -229,13 +229,12 @@ func relayHandler(factory func(context.Context) (*Client, error), secret string)
 				reject(400, e.Error())
 				return
 			}
-			tx := CreateTx{CustomID: payment.CustomID, Type: "SEPA", Currency: "EUR", Amount: payment.Amount, Reference: payment.Reference, Debitor: TxParty{IBAN: payment.Debitor.IBAN}, Creditor: TxParty{Name: payment.Creditor.Name, IBAN: payment.Creditor.IBAN}}
+			tx := CreateTx{CustomID: payment.CustomID, Type: "SEPA", Currency: "EUR", Amount: payment.Amount, Reference: payment.Reference, Debitor: TxParty{IBAN: payment.Debitor.IBAN}, Creditor: TxParty{Name: payment.Creditor.Name, IBAN: payment.Creditor.IBAN}, Express: Ptr(false), ValutaIsExecutionDate: Ptr(true)}
 			result, err = client.CreateTransactions(r.Context(), []CreateTx{tx}, false)
 		}
 		if err != nil {
-			// Upstream bodies stay out of responses but go to the journal for diagnosis.
-			log.Printf("%s %s: bank request failed: %v", r.Method, r.URL.Path, err)
-			reject(502, "Bank request failed; check pending orders before retrying creation")
+						log.Printf("%s %s: bank request failed: %v", r.Method, r.URL.Path, err)
+			reject(502, "Bank request failed; check pending orders before retrying creation: "+err.Error())
 			return
 		}
 		if r.Method == "POST" {

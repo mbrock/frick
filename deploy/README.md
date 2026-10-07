@@ -12,7 +12,7 @@ The bridge accepts its own Bearer credential (`FRICK_RELAY_TOKEN`, minimum 32 ch
 - `POST /payments` — strict JSON, one unsigned EUR SEPA payment, stable `frick-worker-<UUID>` custom ID.
 - `GET /health`
 
-There is no arbitrary upstream path, signing, trading, deletion, TAN, or credential-management route. Payment creation validates source account ownership, currency, decimal amount, IBAN checksums and allowed fields. Errors omit upstream bodies and credentials. No write retries. Application-level bank response signatures are not verified; HTTPS authenticates the bank transport.
+There is no arbitrary upstream path, signing, trading, deletion, TAN, or credential-management route. Payment creation validates source account ownership, currency, decimal amount, IBAN checksums and allowed fields. Errors include the upstream error (status and body) for diagnosis; credentials are never included. No write retries. Application-level bank response signatures are not verified; HTTPS authenticates the bank transport.
 
 Production on Chapel uses the user unit in this directory, `~/.config/frick-relay/.env` (0600), `~/.config/frick-relay/private-key.pem` (0600), and `~/.local/state/frick-relay/` (0700). The user manager has linger enabled for boot startup. A one-use `tag:frick` auth key enrolls tsnet via optional `bootstrap.env`; remove that file after enrollment. The retained private tsnet state permits restarts without an auth key. The runtime never needs the Tailscale administration API key.
 
