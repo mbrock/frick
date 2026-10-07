@@ -144,6 +144,7 @@ func relayHandler(factory func(context.Context) (*Client, error), secret string)
 		}
 		client, err := factory(r.Context())
 		if err != nil {
+			log.Printf("%s %s: bank authorization failed: %v", r.Method, r.URL.Path, err)
 			reject(502, "Bank authorization unavailable")
 			return
 		}
@@ -232,6 +233,8 @@ func relayHandler(factory func(context.Context) (*Client, error), secret string)
 			result, err = client.CreateTransactions(r.Context(), []CreateTx{tx}, false)
 		}
 		if err != nil {
+			// Upstream bodies stay out of responses but go to the journal for diagnosis.
+			log.Printf("%s %s: bank request failed: %v", r.Method, r.URL.Path, err)
 			reject(502, "Bank request failed; check pending orders before retrying creation")
 			return
 		}
