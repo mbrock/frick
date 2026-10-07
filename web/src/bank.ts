@@ -61,10 +61,17 @@ export class Bank {
       redirect: "manual",
       signal: AbortSignal.timeout(45000),
     });
-    if (!response.ok)
+    if (!response.ok) {
+      let detail = "";
+      try {
+        detail =
+          (JSON.parse(await limitedText(response, 65536)) as { error?: string })
+            .error ?? "";
+      } catch {}
       throw new Error(
-        `Banking relay unavailable (HTTP ${response.status}). Check pending orders before retrying creation.`,
+        `Banking relay error (HTTP ${response.status})${detail ? `: ${detail}` : ""}. Check pending orders before retrying creation.`,
       );
+    }
     return JSON.parse(await limitedText(response, 4 * 1024 * 1024)) as T;
   }
   async accounts(): Promise<Account[]> {
