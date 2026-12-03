@@ -1,7 +1,11 @@
 import type { ServiceEnv } from "./env";
 import {
   Bank,
+  charges,
+  currencies,
+  paymentFields,
   paymentFromForm,
+  paymentTypes,
   type Account,
   type Payment,
   type Transaction,
@@ -23,7 +27,10 @@ function money(amount: number, currency: string) {
   return `${new Intl.NumberFormat("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount)} ${e(currency)}`;
 }
 function details(t: Transaction | Payment) {
-  return `<dl><dt>Amount</dt><dd>${money(t.amount, t.currency)}</dd><dt>Recipient</dt><dd>${e(t.creditor.name)}</dd><dt>Recipient IBAN</dt><dd><code>${e(t.creditor.iban)}</code></dd><dt>From</dt><dd><code>${e(t.debitor.iban)}</code></dd><dt>Reference</dt><dd>${e(t.reference) || "—"}</dd><dt>Request ID</dt><dd><code>${e(t.customId)}</code></dd>${"state" in t ? `<dt>Status</dt><dd>${e(t.state)}</dd>` : ""}</dl>`;
+  const c = t.creditor;
+  const address = [[c.address, c.buildingNumber].filter(Boolean).join(" "), [c.postalcode, c.city].filter(Boolean).join(" "), c.country].filter(Boolean).join(", ");
+  const row = (label: string, value: string | undefined, code = false) => value ? `<dt>${label}</dt><dd>${code ? `<code>${e(value)}</code>` : e(value)}</dd>` : "";
+  return `<dl><dt>Amount</dt><dd>${money(t.amount, t.currency)}</dd>${row("Method", paymentTypes[t.type as keyof typeof paymentTypes] ?? t.type)}<dt>Recipient</dt><dd>${e(c.name)}</dd>${row("Recipient address", address)}<dt>Recipient IBAN</dt><dd><code>${e(c.iban)}</code></dd>${row("Recipient BIC", c.bic, true)}${row("Charges", charges[t.charge as keyof typeof charges] ?? t.charge)}<dt>From</dt><dd><code>${e(t.debitor.iban)}</code></dd><dt>Reference</dt><dd>${e(t.reference) || "—"}</dd><dt>Request ID</dt><dd><code>${e(t.customId)}</code></dd>${"state" in t ? `<dt>Status</dt><dd>${e(t.state)}</dd>` : ""}</dl>`;
 }
 function rows(transactions: Transaction[]) {
   return transactions.length
@@ -36,9 +43,10 @@ function rows(transactions: Transaction[]) {
     : '<p class="empty">No transactions in this view.</p>';
 }
 function paymentForm(accounts: Account[]) {
-  const eur = accounts.filter((a) => a.currency === "EUR");
-  if (!eur.length) return '<p class="empty">No EUR account available for SEPA payments.</p>';
-  return `<p class="summary">EUR SEPA · review first, then create an unsigned order.</p><form class="payment" method="post" action="/payments/review"><input type="hidden" name="customId" value="frick-worker-${crypto.randomUUID()}"><label class="wide">From account<select name="from">${eur.map((a) => `<option value="${e(a.iban)}">${e(a.iban)} · ${money(a.available, a.currency)}</option>`).join("")}</select></label><label class="wide">Recipient name<input name="name" maxlength="140" autocomplete="off" required></label><label class="wide">Recipient IBAN<input name="to" required spellcheck="false" autocomplete="off"></label><label>Amount in EUR<input name="amount" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" placeholder="100.00" required></label><label>Payment reference<input name="reference" maxlength="140"></label><button class="wide">Review payment →</button></form>`;
+  if (!accounts.length) return '<p class="empty">No account available for payments.</p>';
+  const options = (values: Record<string, string>, selected: string) => Object.entries(values).map(([v, label]) => `<option value="${e(v)}"${v === selected ? " selected" : ""}>${e(label)}</option>`).join("");
+  const eurFirst = [...accounts].sort((a, b) => Number(b.currency === "EUR") - Number(a.currency === "EUR"));
+  return `<p class="summary">Review first, then create an unsigned order. Recipient address is required by the bank; it is sent as you see it on the review.</p><form class="payment" method="post" action="/payments/review"><input type="hidden" name="customId" value="frick-worker-${crypto.randomUUID()}"><label class="wide">From account<select name="from">${eurFirst.map((a) => `<option value="${e(a.iban)}">${e(a.currency)} · ${e(a.iban)} · ${money(a.available, a.currency)}</option>`).join("")}</select></label><label>Method<select name="type">${options(paymentTypes, "SEPA")}</select></label><label>Currency<select name="currency">${options(Object.fromEntries(currencies.map((c) => [c, c])), "EUR")}</select></label><label>Amount<input name="amount" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" placeholder="100.00" required></label><label>Payment reference<input name="reference" maxlength="140"></label><label class="wide">Recipient name<input name="name" maxlength="35" autocomplete="off" required></label><label class="wide">Recipient IBAN<input name="to" required spellcheck="false" autocomplete="off"></label><label>Street<input name="address" maxlength="70" autocomplete="off" required></label><label>Building number<input name="buildingNumber" maxlength="16" autocomplete="off"></label><label>Postal code<input name="postalcode" maxlength="11" autocomplete="off" required></label><label>City<input name="city" maxlength="70" autocomplete="off" required></label><label>Country (ISO code)<input name="country" maxlength="2" pattern="[A-Za-z]{2}" placeholder="LV" autocomplete="off" required></label><label>Recipient BIC <small>(SWIFT only)</small><input name="bic" maxlength="11" spellcheck="false" autocomplete="off"></label><label class="wide">Charges <small>(SWIFT only)</small><select name="charge">${options(charges, "SHA")}</select></label><button class="wide">Review payment →</button></form>`;
 }
 const orderStates = new Set(["PREPARED", "IN_PROGRESS", "ERROR", "REJECTED", "EXPIRED", "DELETED", "DELETION_REQUESTED"]);
 async function outstanding(bank: Bank, account: Account) {
@@ -131,7 +139,7 @@ async function handle(request: Request, env: ServiceEnv): Promise<Response> {
   if (path === "/help" && request.method === "GET")
     return page(
       "How this works",
-      "<p>Browse accounts, follow a history link, or prepare a EUR SEPA payment. Review the recipient and amount, then create an unsigned order. Creation sends the order to the bank; approval happens separately.</p><p>Every request authenticates through HTTP headers: Basic for a browser, Bearer for an agent. Follow the links and submit the forms shown here. GET requests only read data. There are no login cookies or server sessions.</p><p>A payment review expires after 30 minutes. Its request ID stays the same when submitted again, so a network retry cannot create a second bank order with a different ID. If the bank response is uncertain, check pending orders before retrying.</p>",
+      "<p>Browse accounts, follow a history link, or prepare a payment: SEPA, SEPA Instant, or international (SWIFT) in EUR, GBP, CHF or SEK. The bank requires the recipient's street, postal code, city and two-letter country code; take them from the invoice. Review the recipient, address and amount, then create an unsigned order. Creation sends the order to the bank; approval happens separately.</p><p>Every request authenticates through HTTP headers: Basic for a browser, Bearer for an agent. Follow the links and submit the forms shown here. GET requests only read data. There are no login cookies or server sessions.</p><p>A payment review expires after 30 minutes. Its request ID stays the same when submitted again, so a network retry cannot create a second bank order with a different ID. If the bank response is uncertain, check pending orders before retrying.</p>",
       env,
     );
   const bank = new Bank(env);
@@ -217,20 +225,9 @@ async function handle(request: Request, env: ServiceEnv): Promise<Response> {
       env.SERVICE_TOKEN,
       "payment",
     );
-    if (reviewed.type !== "SEPA" || reviewed.currency !== "EUR")
-      throw new Error("This service prepares EUR SEPA payments only.");
-    // Validate again even if a service-token holder constructs their own signed review.
-    const payment = paymentFromForm(
-      new URLSearchParams({
-        from: reviewed.debitor.iban,
-        to: reviewed.creditor.iban,
-        name: reviewed.creditor.name,
-        amount: String(reviewed.amount),
-        reference: reviewed.reference,
-        customId: reviewed.customId,
-      }),
-      await bank.accounts(),
-    );
+    // Validate again even if a service-token holder constructs their own signed
+    // review. Reviews from before addresses were required fail here.
+    const payment = paymentFromForm(paymentFields(reviewed), await bank.accounts());
     const orders = await bank.create(payment);
     return page(
       env.MODE === "demo" ? "Demo order prepared" : "Unsigned order created",

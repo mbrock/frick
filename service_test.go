@@ -51,11 +51,11 @@ func TestRelayRestrictedScopes(t *testing.T) {
 	}
 }
 func TestRelayCreatesOnlyUnsignedValidatedPayments(t *testing.T) {
-	writes := 0
+	var sent []map[string]any
 	bank := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/v2/accounts" {
-			json.NewEncoder(w).Encode(AccountsResp{Accounts: []Account{{IBAN: "DE89370400440532013000", Currency: "EUR"}}})
+			json.NewEncoder(w).Encode(AccountsResp{Accounts: []Account{{IBAN: "DE89370400440532013000", Currency: "EUR"}, {IBAN: "GB82WEST12345698765432", Currency: "SEK"}}})
 			return
 		}
 		if r.Method != "PUT" || r.URL.Path != "/v2/transactions" {
@@ -63,14 +63,11 @@ func TestRelayCreatesOnlyUnsignedValidatedPayments(t *testing.T) {
 			w.WriteHeader(500)
 			return
 		}
-		writes++
 		var body struct {
-			Transactions []CreateTx `json:"transactions"`
+			Transactions []map[string]any `json:"transactions"`
 		}
 		json.NewDecoder(r.Body).Decode(&body)
-		if len(body.Transactions) != 1 || body.Transactions[0].Type != "SEPA" || body.Transactions[0].Currency != "EUR" {
-			t.Error("unexpected payment")
-		}
+		sent = append(sent, body.Transactions...)
 		if r.Header.Get("Signature") == "" {
 			t.Error("unsigned bank request")
 		}
@@ -79,23 +76,60 @@ func TestRelayCreatesOnlyUnsignedValidatedPayments(t *testing.T) {
 	defer bank.Close()
 	key := testRSAKey(t)
 	h := relayHandler(func(context.Context) (*Client, error) { return &Client{BaseURL: bank.URL, Key: key, JWT: "mock"}, nil }, "test-relay-token")
-	valid := `{"customId":"frick-worker-00000000-0000-4000-8000-000000000001","type":"SEPA","amount":12.34,"currency":"EUR","reference":"Invoice","debitor":{"iban":"DE89370400440532013000"},"creditor":{"name":"Example","iban":"DE12500105170648489890"}}`
+	valid := `{"customId":"frick-worker-00000000-0000-4000-8000-000000000001","type":"SEPA","amount":12.34,"currency":"EUR","reference":"Invoice","debitor":{"iban":"DE89370400440532013000"},"creditor":{"name":"Example","iban":"DE12500105170648489890","address":"Sporta iela","buildingNumber":"11","postalcode":"LV-1013","city":"Rīga","country":"lv"}}`
+	instant := strings.Replace(valid, `"type":"SEPA"`, `"type":"SEPA_INSTANT"`, 1)
+	gbp := strings.NewReplacer(`"type":"SEPA"`, `"type":"FOREIGN"`, `"currency":"EUR"`, `"currency":"GBP"`, `"reference":"Invoice"`, `"reference":"Invoice","charge":"SHA"`, `"iban":"DE12500105170648489890"`, `"iban":"GB33BUKB20201555555555","bic":"bukbgb22"`, "DE89370400440532013000", "GB82WEST12345698765432").Replace(valid)
 	for _, tc := range []struct {
 		body   string
 		status int
-	}{{valid, 201}, {strings.Replace(valid, `"amount":12.34`, `"amount":-1`, 1), 400}, {strings.Replace(valid, `"type":"SEPA"`, `"type":"FOREIGN"`, 1), 400}, {strings.Replace(valid, `"reference":"Invoice"`, `"reference":"Invoice","sign":true`, 1), 400}, {strings.Replace(valid, "DE89370400440532013000", "DE12500105170648489890", 1), 400}} {
+	}{
+		{valid, 201}, {instant, 201}, {gbp, 201},
+		{strings.Replace(valid, `"amount":12.34`, `"amount":-1`, 1), 400},
+		{strings.Replace(valid, `"reference":"Invoice"`, `"reference":"Invoice","sign":true`, 1), 400},
+		{strings.Replace(valid, "DE89370400440532013000", "DE12500105170648489890", 1), 400},
+		{strings.Replace(valid, `"city":"Rīga",`, ``, 1), 400},
+		{strings.Replace(valid, `"country":"lv"`, `"country":"Latvia"`, 1), 400},
+		{strings.Replace(valid, `"currency":"EUR"`, `"currency":"GBP"`, 1), 400},
+		{strings.Replace(gbp, `,"charge":"SHA"`, ``, 1), 400},
+		{strings.Replace(gbp, `,"bic":"bukbgb22"`, ``, 1), 400},
+		{strings.Replace(gbp, `"currency":"GBP"`, `"currency":"USD"`, 1), 400},
+		{strings.Replace(instant, `"reference":"Invoice"`, `"reference":"Invoice","charge":"SHA"`, 1), 400},
+	} {
 		r := httptest.NewRequest("POST", "/payments", strings.NewReader(tc.body))
 		r.Header.Set("Authorization", "Bearer test-relay-token")
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		if w.Code != tc.status {
-			t.Fatalf("status %d, expected %d: %s", w.Code, tc.status, w.Body.String())
+			t.Fatalf("status %d, expected %d: %s\n%s", w.Code, tc.status, w.Body.String(), tc.body)
 		}
 	}
-	if writes != 1 {
-		t.Fatalf("bank writes: %d", writes)
+	if len(sent) != 3 {
+		t.Fatalf("bank writes: %d", len(sent))
 	}
+	want := map[string]any{"name": "Example", "iban": "DE12500105170648489890", "address": "Sporta iela", "buildingNumber": "11", "postalcode": "LV-1013", "city": "Riga", "country": "LV"}
+	if got, _ := json.Marshal(sent[0]["creditor"]); string(got) != string(must(json.Marshal(want))) {
+		t.Errorf("SEPA creditor sent as %s", got)
+	}
+	if sent[0]["type"] != "SEPA" || sent[0]["express"] != false || sent[0]["valutaIsExecutionDate"] != true {
+		t.Errorf("SEPA payment sent as %v", sent[0])
+	}
+	for _, k := range []string{"express", "valuta", "valutaIsExecutionDate", "charge", "purposeOfPayment"} {
+		if _, ok := sent[1][k]; ok || sent[1]["type"] != "SEPA_INSTANT" {
+			t.Errorf("SEPA_INSTANT payment sent with %s: %v", k, sent[1])
+		}
+	}
+	creditor := sent[2]["creditor"].(map[string]any)
+	if sent[2]["type"] != "FOREIGN" || sent[2]["currency"] != "GBP" || sent[2]["charge"] != "SHA" || creditor["bic"] != "BUKBGB22" || creditor["country"] != "LV" {
+		t.Errorf("GBP payment sent as %v", sent[2])
+	}
+}
+
+func must(b []byte, err error) []byte {
+	if err != nil {
+		panic(err)
+	}
+	return b
 }
 
 func testRSAKey(t *testing.T) *rsa.PrivateKey {

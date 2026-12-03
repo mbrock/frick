@@ -232,7 +232,11 @@ func relayHandler(factory func(context.Context) (*Client, error), secret string)
 				reject(400, e.Error())
 				return
 			}
-			tx := CreateTx{CustomID: payment.CustomID, Type: "SEPA", Currency: "EUR", Amount: payment.Amount, Reference: payment.Reference, Debitor: TxParty{IBAN: payment.Debitor.IBAN}, Creditor: TxParty{Name: payment.Creditor.Name, IBAN: payment.Creditor.IBAN}, Express: Ptr(false), ValutaIsExecutionDate: Ptr(true)}
+			tx := CreateTx{CustomID: payment.CustomID, Type: payment.Type, Currency: payment.Currency, Amount: payment.Amount, Reference: payment.Reference, Debitor: TxParty{IBAN: payment.Debitor.IBAN}, Creditor: payment.Creditor}
+			// SEPA_INSTANT rejects these keys; the bank sets them itself.
+			if payment.Type != "SEPA_INSTANT" {
+				tx.Express, tx.ValutaIsExecutionDate, tx.Charge = Ptr(false), Ptr(true), payment.Charge
+			}
 			result, err = client.CreateTransactions(r.Context(), []CreateTx{tx}, false)
 		}
 		if err != nil {
@@ -253,13 +257,35 @@ type relayPayment struct {
 	Amount    float64 `json:"amount"`
 	Currency  string  `json:"currency"`
 	Reference string  `json:"reference"`
+	Charge    string  `json:"charge"`
 	Debitor   struct {
 		IBAN string `json:"iban"`
 	} `json:"debitor"`
-	Creditor struct {
-		Name string `json:"name"`
-		IBAN string `json:"iban"`
-	} `json:"creditor"`
+	Creditor TxParty `json:"creditor"`
+}
+
+// foreignCurrencies are the currencies the relay sends as FOREIGN (SWIFT)
+// payments. USD is absent because it also needs a purposeOfPayment code.
+var foreignCurrencies = map[string]bool{"EUR": true, "GBP": true, "CHF": true, "SEK": true}
+
+// externalPayment reports whether the bank requires the creditor's postal address.
+func externalPayment(txType string) bool {
+	return txType != "INTERNAL" && txType != "BANK_INTERNAL" && txType != "QR_BILL"
+}
+
+// checkCreditorAddress applies the bank's mandatory structured address rules
+// for external payments; country must already be upper case.
+func checkCreditorAddress(p TxParty) error {
+	if strings.TrimSpace(p.Address) == "" || strings.TrimSpace(p.Postalcode) == "" || strings.TrimSpace(p.City) == "" {
+		return fmt.Errorf("Recipient street, postal code and city are required")
+	}
+	if !regexp.MustCompile(`^[A-Z]{2}$`).MatchString(p.Country) {
+		return fmt.Errorf("Recipient country must be a two-letter ISO code such as DE")
+	}
+	if len([]rune(p.Name)) > 35 || len([]rune(p.Address)) > 70 || len([]rune(p.BuildingNumber)) > 16 || len([]rune(p.Postalcode)) > 11 || len([]rune(p.City)) > 70 {
+		return fmt.Errorf("Recipient name (35), street (70), building number (16), postal code (11) or city (70) is too long")
+	}
+	return nil
 }
 
 func normalizeRelayIBAN(s string) string { return strings.ToUpper(strings.Join(strings.Fields(s), "")) }
@@ -291,33 +317,56 @@ func findRelayAccount(accounts []Account, iban string) *Account {
 func (p *relayPayment) validate(accounts []Account) error {
 	p.Debitor.IBAN = normalizeRelayIBAN(p.Debitor.IBAN)
 	p.Creditor.IBAN = normalizeRelayIBAN(p.Creditor.IBAN)
-	if p.Type != "SEPA" || p.Currency != "EUR" {
-		return fmt.Errorf("Only EUR SEPA payments are supported")
+	p.Creditor.BIC = strings.ToUpper(strings.TrimSpace(p.Creditor.BIC))
+	p.Creditor.Country = strings.ToUpper(strings.TrimSpace(p.Creditor.Country))
+	if p.Creditor.VBAN != "" || p.Creditor.AccountNumber != "" || p.Creditor.CreditInstitute != "" {
+		return fmt.Errorf("Unsupported recipient field")
 	}
 	account := findRelayAccount(accounts, p.Debitor.IBAN)
-	if account == nil || account.Currency != "EUR" {
-		return fmt.Errorf("Select your EUR account")
+	if account == nil {
+		return fmt.Errorf("Select one of your accounts")
+	}
+	switch p.Type {
+	case "SEPA", "SEPA_INSTANT":
+		if p.Currency != "EUR" || account.Currency != "EUR" {
+			return fmt.Errorf("SEPA payments are in EUR from your EUR account")
+		}
+		if p.Charge != "" || p.Creditor.BIC != "" {
+			return fmt.Errorf("SEPA payments take no charge option or BIC")
+		}
+	case "FOREIGN":
+		if !foreignCurrencies[p.Currency] {
+			return fmt.Errorf("Unsupported currency for international payments")
+		}
+		if p.Charge != "SHA" && p.Charge != "OUR" && p.Charge != "BEN" {
+			return fmt.Errorf("Choose who pays the charges (SHA, OUR or BEN)")
+		}
+		if !regexp.MustCompile(`^[A-Z]{6}[A-Z2-9][A-NP-Z0-9]([A-Z0-9]{3})?$`).MatchString(p.Creditor.BIC) {
+			return fmt.Errorf("Enter the recipient bank's BIC")
+		}
+	default:
+		return fmt.Errorf("Only SEPA, SEPA Instant and international (SWIFT) payments are supported")
 	}
 	if !validRelayIBAN(p.Debitor.IBAN) || !validRelayIBAN(p.Creditor.IBAN) {
 		return fmt.Errorf("Invalid IBAN")
 	}
 	if math.IsNaN(p.Amount) || math.IsInf(p.Amount, 0) || p.Amount <= 0 || p.Amount >= 1e9 || math.Abs(p.Amount*100-math.Round(p.Amount*100)) > 0.00001 {
-		return fmt.Errorf("Invalid EUR amount")
+		return fmt.Errorf("Invalid amount")
 	}
 	if !regexp.MustCompile(`^frick-worker-[a-f0-9-]{36}$`).MatchString(p.CustomID) {
 		return fmt.Errorf("Invalid request ID")
 	}
-	var ok bool
-	if p.Creditor.Name, ok = sepaText(p.Creditor.Name); !ok {
-		return fmt.Errorf("Recipient name contains characters the bank does not accept")
+	for label, field := range map[string]*string{"Recipient name": &p.Creditor.Name, "Reference": &p.Reference, "Street": &p.Creditor.Address, "Building number": &p.Creditor.BuildingNumber, "Postal code": &p.Creditor.Postalcode, "City": &p.Creditor.City} {
+		text, ok := sepaText(*field)
+		if !ok {
+			return fmt.Errorf("%s contains characters the bank does not accept", label)
+		}
+		*field = text
 	}
-	if p.Reference, ok = sepaText(p.Reference); !ok {
-		return fmt.Errorf("Reference contains characters the bank does not accept")
-	}
-	if p.Creditor.Name == "" || len([]rune(p.Creditor.Name)) > 140 || len([]rune(p.Reference)) > 140 {
+	if p.Creditor.Name == "" || len([]rune(p.Reference)) > 140 {
 		return fmt.Errorf("Invalid recipient or reference")
 	}
-	return nil
+	return checkCreditorAddress(p.Creditor)
 }
 
 // sepaText transliterates to the bank's SEPA character set

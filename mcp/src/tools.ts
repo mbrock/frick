@@ -90,7 +90,7 @@ export function bankingHandler(env: ServiceEnv, origin: string, owner: string) {
         {
           title: "Prepare an unsigned payment",
           description:
-            "Submit the exact fields of the Frick HTML form to /payments/review, then submit its returned review token to /payments/create after checking the recipient and amount with the user. Creates only an unsigned EUR SEPA order. No signing or payment approval is available.",
+            "Submit the exact fields of the Frick HTML form to /payments/review, then submit its returned review token to /payments/create after checking the recipient, address and amount with the user. The bank requires the recipient's street, postal code, city and two-letter country (take them from the invoice; never infer them from the IBAN). Methods: SEPA, SEPA_INSTANT, or FOREIGN (SWIFT, needs BIC) for EUR, GBP, CHF or SEK. Creates only an unsigned order. No signing or payment approval is available.",
           inputSchema: z.object({
             path: z.enum(["/payments/review", "/payments/create"]),
             fields: z.record(z.string(), z.string().max(16384)),

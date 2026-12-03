@@ -23,8 +23,13 @@ const fields = new URLSearchParams({
   from: account.iban,
   to: "DE12500105170648489890",
   name: "Example & Partner",
+  address: "Sporta iela",
+  buildingNumber: "11",
+  postalcode: "LV-1013",
+  city: "Rīga",
+  country: "lv",
   amount: "12.34",
-  reference: "Invoice <123>",
+  reference: "Invoice (123)",
   customId: "frick-worker-00000000-0000-4000-8000-000000000001",
 });
 
@@ -121,8 +126,9 @@ describe("Restricted service", () => {
       body: fields.toString(),
     });
     const html = await response.text();
-    expect(html).toContain("Example &amp; Partner");
-    expect(html).toContain("Invoice &lt;123&gt;");
+    // The review shows the bank-bound spelling: & becomes +, Rīga becomes Riga.
+    expect(html).toContain("Example + Partner");
+    expect(html).toContain("Sporta iela 11, LV-1013 Riga, LV");
     const review = html.match(/name="review" value="([^"]+)"/)![1];
     const create = () =>
       call("/payments/create", {
@@ -158,6 +164,38 @@ describe("Restricted service", () => {
       expect(() => paymentFromForm(f, [account])).toThrow();
     }
     expect(() => paymentFromForm(fields, [])).toThrow();
+    for (const missing of ["address", "postalcode", "city", "country"]) {
+      const f = new URLSearchParams(fields);
+      f.delete(missing);
+      expect(() => paymentFromForm(f, [account])).toThrow();
+    }
+    const unsupported = new URLSearchParams(fields);
+    unsupported.set("reference", "Invoice <123>");
+    expect(() => paymentFromForm(unsupported, [account])).toThrow(/“<”/);
+  });
+  it("prepares SEPA Instant and GBP SWIFT payments with the bank's rules", () => {
+    const sek: Account = { ...account, iban: "GB82WEST12345698765432", currency: "SEK" };
+    const instant = new URLSearchParams(fields);
+    instant.set("type", "SEPA_INSTANT");
+    expect(paymentFromForm(instant, [account])).toMatchObject({ type: "SEPA_INSTANT", currency: "EUR" });
+    expect(paymentFromForm(instant, [account]).charge).toBeUndefined();
+    const gbp = new URLSearchParams(fields);
+    gbp.set("currency", "GBP");
+    expect(() => paymentFromForm(gbp, [account])).toThrow(/SWIFT/);
+    gbp.set("type", "FOREIGN");
+    gbp.set("from", sek.iban);
+    expect(() => paymentFromForm(gbp, [account, sek])).toThrow(/BIC/);
+    gbp.set("bic", "bukb gb22");
+    gbp.set("to", "GB33BUKB20201555555555");
+    expect(paymentFromForm(gbp, [account, sek])).toMatchObject({
+      type: "FOREIGN",
+      currency: "GBP",
+      charge: "SHA",
+      debitor: { iban: sek.iban },
+      creditor: { bic: "BUKBGB22", iban: "GB33BUKB20201555555555", country: "LV", city: "Riga" },
+    });
+    gbp.set("currency", "USD");
+    expect(() => paymentFromForm(gbp, [account, sek])).toThrow();
   });
   it("separates signature purposes", async () => {
     const token = await seal("review", secret, "other-purpose");

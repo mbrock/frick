@@ -262,10 +262,12 @@ type CreateCmd struct {
 	From            string  `required:"" env:"FRICK_FROM_IBAN" help:"Debitor IBAN (your account; defaults to $FRICK_FROM_IBAN)."`
 	ToIBAN          string  `name:"to-iban" required:"" help:"Creditor IBAN, or an exact recipient name to resolve from booked history."`
 	ToName          string  `name:"to-name" required:"" help:"Creditor name."`
-	ToAddress       string  `name:"to-address" help:"Creditor street address."`
-	ToPostalcode    string  `name:"to-postalcode" help:"Creditor postal code."`
-	ToCity          string  `name:"to-city" help:"Creditor city."`
-	ToCountry       string  `name:"to-country" help:"Creditor country."`
+	ToAddress       string  `name:"to-address" help:"Creditor street name, without building number (required for external payments)."`
+	ToBuildingNo    string  `name:"to-building-number" help:"Creditor building number."`
+	ToPostalcode    string  `name:"to-postalcode" help:"Creditor postal code (required for external payments)."`
+	ToCity          string  `name:"to-city" help:"Creditor city (required for external payments)."`
+	ToCountry       string  `name:"to-country" help:"Creditor ISO 3166-1 alpha-2 country, e.g. DE (required for external payments)."`
+	ToBIC           string  `name:"to-bic" help:"Creditor bank BIC (FOREIGN)."`
 	Amount          float64 `required:"" help:"Amount."`
 	Currency        string  `default:"EUR" help:"Currency (SEPA_INSTANT: EUR only)."`
 	Ref             string  `help:"Reference / payment note."`
@@ -293,22 +295,32 @@ func (cmd *CreateCmd) Run(ctx *Context) error {
 	if cmd.Type == "SEPA_INSTANT" && cmd.Currency != "EUR" {
 		return fmt.Errorf("SEPA_INSTANT only supports EUR")
 	}
+	if cmd.Type == "FOREIGN" && (cmd.Charge == "" || cmd.ToBIC == "") {
+		return fmt.Errorf("FOREIGN payments need --charge and --to-bic")
+	}
+	creditor := TxParty{
+		Name:           cmd.ToName,
+		Address:        cmd.ToAddress,
+		BuildingNumber: cmd.ToBuildingNo,
+		Postalcode:     cmd.ToPostalcode,
+		City:           cmd.ToCity,
+		Country:        strings.ToUpper(cmd.ToCountry),
+		BIC:            strings.ToUpper(cmd.ToBIC),
+	}
+	if externalPayment(cmd.Type) {
+		if err := checkCreditorAddress(creditor); err != nil {
+			return err
+		}
+	}
 	toIBAN, err := resolveToIBAN(ctx, c, cmd.ToIBAN)
 	if err != nil {
 		return err
 	}
+	creditor.IBAN = toIBAN
 	if cmd.CustomID == "" {
 		cmd.CustomID = "frickgo-" + uuid.NewString()
 	}
 
-	creditor := TxParty{
-		Name:       cmd.ToName,
-		IBAN:       toIBAN,
-		Address:    cmd.ToAddress,
-		Postalcode: cmd.ToPostalcode,
-		City:       cmd.ToCity,
-		Country:    cmd.ToCountry,
-	}
 	tx := CreateTx{
 		CustomID:  cmd.CustomID,
 		Type:      cmd.Type,

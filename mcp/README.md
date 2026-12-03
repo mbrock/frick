@@ -10,7 +10,8 @@ HTML links and forms as the browser desk:
 - `read_page(path)` starts at `/`, then follows local account/history/order links.
 - `submit_form(path, fields)` submits only `/payments/review` and
   `/payments/create`. Review tokens bind the exact payment and expire after
-  30 minutes. Creation produces an **unsigned** EUR SEPA order.
+  30 minutes. Creation produces an **unsigned** SEPA, SEPA Instant or
+  SWIFT order; the recipient postal address is required.
 - `get_profile()` returns a stable, opaque owner ID.
 
 There is no signing, trading, TAN, credential administration, arbitrary URL fetch,

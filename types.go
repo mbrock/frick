@@ -56,6 +56,7 @@ type AccountHistory struct {
 type TxParty struct {
 	Name            string `json:"name,omitempty"`
 	Address         string `json:"address,omitempty"`
+	BuildingNumber  string `json:"buildingNumber,omitempty"`
 	Postalcode      string `json:"postalcode,omitempty"`
 	City            string `json:"city,omitempty"`
 	Country         string `json:"country,omitempty"`
